@@ -1346,8 +1346,8 @@ private struct SharePreviewCard: View {
             previewBackground
             previewContent
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(displayMode == .editor ? 24 : 0)
         .overlay(alignment: .topTrailing) {
             if displayMode == .editor {
                 Label("Live Preview", systemImage: "sparkles")
@@ -1360,11 +1360,6 @@ private struct SharePreviewCard: View {
                     .padding(14)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-        )
     }
 
     @ViewBuilder
@@ -1399,114 +1394,388 @@ private struct SharePreviewCard: View {
     @ViewBuilder
     private var exportContent: some View {
         let metrics = layoutMetrics
+        
+        switch theme {
+        case .minimal:
+            minimalDesign(metrics: metrics)
+        case .dark:
+            darkDesign(metrics: metrics)
+        case .story:
+            storyDesign(metrics: metrics)
+        }
+    }
+    
+    @ViewBuilder
+    private func minimalDesign(metrics: ShareLayoutMetrics) -> some View {
+        VStack(spacing: 0) {
+            // Top section - Title
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("LifeMap")
+                        .font(.system(size: displayMode == .export ? metrics.brandSize : 14, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
 
-        VStack(alignment: .leading, spacing: metrics.sectionSpacing) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(exportEyebrow)
-                        .font(.system(size: metrics.eyebrowSize, weight: .semibold, design: .rounded))
-                        .foregroundStyle(AppPalette.highlight)
-
-                    Text(exportTitle)
-                        .font(.system(size: metrics.titleSize, weight: .bold, design: .rounded))
+                    Text("\(visitedCount) Places")
+                        .font(.system(size: displayMode == .export ? metrics.titleSize : 24, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Text(exportSubtitle)
-                        .font(.system(size: metrics.subtitleSize, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.82))
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer()
 
-                Text("LifeMap")
-                    .font(.system(size: metrics.brandSize, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.88))
+                // Decorative element
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.15), lineWidth: 1.5)
+                        .frame(width: displayMode == .export ? 60 : 40, height: displayMode == .export ? 60 : 40)
+                    Text("\(visitedCount)")
+                        .font(.system(size: displayMode == .export ? 20 : 14, weight: .bold))
+                        .foregroundStyle(.white)
+                }
             }
+            .padding(.bottom, displayMode == .export ? 24 : 12)
 
+            // Map section - Full width, prominent
             ShareMiniMap(
                 countries: countries,
                 selectedCountry: nil
             )
             .frame(maxWidth: .infinity)
-            .frame(height: metrics.mapHeight)
-            .background(Color.white.opacity(0.03))
-            .clipShape(RoundedRectangle(cornerRadius: metrics.mapCorner, style: .continuous))
+            .frame(height: displayMode == .export ? metrics.mapHeight : 200)
+            .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: metrics.mapCorner, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
             )
+            .padding(.bottom, displayMode == .export ? 28 : 14)
 
-            HStack(spacing: metrics.statSpacing) {
-                exportStatCard(value: "\(visitedCount)", label: "Places")
-                exportStatCard(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked")
-                exportStatCard(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived")
+            // Stats row
+            HStack(spacing: displayMode == .export ? 20 : 10) {
+                minimalStat(value: "\(visitedCount)", label: "Visited", icon: "globe")
+                minimalStat(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", icon: "briefcase.fill")
+                minimalStat(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", icon: "house.fill")
             }
+            .padding(.bottom, displayMode == .export ? 32 : 14)
 
-            VStack(alignment: .leading, spacing: 12) {
-                Text(caption)
-                    .font(.system(size: metrics.captionSize, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
+            // Caption section
+            VStack(alignment: .leading, spacing: displayMode == .export ? 12 : 6) {
+                if !caption.isEmpty {
+                    Text(caption)
+                        .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-                Text("Shared from LifeMap · 2026")
-                    .font(.system(size: metrics.footerSize, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.58))
+                HStack {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: displayMode == .export ? 12 : 10))
+                    Text("Shared from LifeMap")
+                        .font(.system(size: displayMode == .export ? metrics.footerSize : 11, weight: .medium))
+                }
+                .foregroundStyle(.white.opacity(0.4))
             }
 
             Spacer(minLength: 0)
         }
     }
+    
+    @ViewBuilder
+    private func darkDesign(metrics: ShareLayoutMetrics) -> some View {
+        ZStack {
+            // Decorative gradient orbs (only for export)
+            if displayMode == .export {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.blue.opacity(0.15), .clear],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: 300
+                        )
+                    )
+                    .frame(width: 400, height: 400)
+                    .position(x: 200, y: 300)
 
-    private var exportEyebrow: String {
-        switch theme {
-        case .minimal:
-            return "Travel Snapshot"
-        case .dark:
-            return "World Progress"
-        case .story:
-            return "Story Map"
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.purple.opacity(0.1), .clear],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: 250
+                        )
+                    )
+                    .frame(width: 300, height: 300)
+                    .position(x: 900, y: 600)
+            }
+
+            VStack(spacing: 0) {
+                // Header with progress
+                HStack {
+                    VStack(alignment: .leading, spacing: displayMode == .export ? 6 : 4) {
+                        Text("WORLD EXPLORER")
+                            .font(.system(size: displayMode == .export ? 14 : 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.blue.opacity(0.8))
+                            .tracking(2)
+
+                        Text("\(visitedCount)")
+                            .font(.system(size: displayMode == .export ? 72 : 36, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+
+                        Text("of 195 countries")
+                            .font(.system(size: displayMode == .export ? metrics.subtitleSize : 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+
+                    Spacer()
+
+                    // Progress ring
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.1), lineWidth: displayMode == .export ? 8 : 4)
+                            .frame(width: displayMode == .export ? 100 : 50, height: displayMode == .export ? 100 : 50)
+
+                        Circle()
+                            .trim(from: 0, to: CGFloat(min(1.0, Double(visitedCount) / 195.0)))
+                            .stroke(
+                                LinearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom),
+                                style: StrokeStyle(lineWidth: displayMode == .export ? 8 : 4, lineCap: .round)
+                            )
+                            .frame(width: displayMode == .export ? 100 : 50, height: displayMode == .export ? 100 : 50)
+                            .rotationEffect(.degrees(-90))
+
+                        Text("\(Int(Double(visitedCount) / 195.0 * 100))%")
+                            .font(.system(size: displayMode == .export ? 20 : 10, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(.bottom, displayMode == .export ? 32 : 14)
+
+                // Map
+                ShareMiniMap(
+                    countries: countries,
+                    selectedCountry: nil
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: displayMode == .export ? metrics.mapHeight : 200)
+                .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous)
+                        .strokeBorder(Color.blue.opacity(0.3), lineWidth: 1.5)
+                )
+                .padding(.bottom, displayMode == .export ? 28 : 14)
+
+                // Next destination hint
+                if let next = nextCountry {
+                    HStack(spacing: 12) {
+                        Image(systemName: "airplane.circle.fill")
+                            .font(.system(size: displayMode == .export ? 24 : 16))
+                            .foregroundStyle(.blue)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Next stop")
+                                .font(.system(size: displayMode == .export ? 12 : 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.5))
+                            Text("\(next.displayName) \(next.displayFlag ?? "")")
+                                .font(.system(size: displayMode == .export ? 18 : 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, displayMode == .export ? 20 : 12)
+                    .padding(.vertical, displayMode == .export ? 16 : 10)
+                    .background(Color.white.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.bottom, displayMode == .export ? 24 : 12)
+                }
+
+                // Stats
+                HStack(spacing: displayMode == .export ? 16 : 10) {
+                    darkStatCard(value: "\(visitedCount)", label: "Visited", color: .blue)
+                    darkStatCard(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", color: .purple)
+                    darkStatCard(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", color: .green)
+                }
+                .padding(.bottom, displayMode == .export ? 28 : 14)
+
+                // Footer
+                VStack(spacing: 8) {
+                    if !caption.isEmpty {
+                        Text(caption)
+                            .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    Text("LifeMap · 2026")
+                        .font(.system(size: displayMode == .export ? metrics.footerSize : 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.35))
+                }
+
+                Spacer(minLength: 0)
+            }
         }
     }
+    
+    @ViewBuilder
+    private func storyDesign(metrics: ShareLayoutMetrics) -> some View {
+        VStack(spacing: 0) {
+            // Map section first - the hero
+            ShareMiniMap(
+                countries: countries,
+                selectedCountry: nil
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: displayMode == .export ? metrics.mapHeight : 200)
+            .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.green.opacity(0.3), Color.teal.opacity(0.15), Color.green.opacity(0.3)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.5
+                    )
+            )
+            .padding(.bottom, displayMode == .export ? 24 : 12)
 
-    private var exportTitle: String {
-        switch theme {
-        case .minimal:
-            return "\(visitedCount) Places"
-        case .dark:
-            return "\(visitedCount) / 195"
-        case .story:
-            return "\(visitedCount) places"
+            // Journey stats with icons
+            HStack(spacing: displayMode == .export ? 20 : 12) {
+                storyStatItem(value: "\(visitedCount)", label: "Countries", icon: "globe.americas.fill")
+
+                if displayMode == .export {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(width: 1, height: 40)
+                }
+
+                storyStatItem(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", icon: "briefcase.fill")
+
+                if displayMode == .export {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(width: 1, height: 40)
+                }
+
+                storyStatItem(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", icon: "house.fill")
+            }
+            .padding(.bottom, displayMode == .export ? 24 : 12)
+
+            // Personal caption area
+            VStack(spacing: displayMode == .export ? 12 : 8) {
+                if !caption.isEmpty {
+                    Image(systemName: "quote.opening")
+                        .font(.system(size: displayMode == .export ? 16 : 12))
+                        .foregroundStyle(.white.opacity(0.3))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    
+                    Text(caption)
+                        .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.center)
+                    
+                    Image(systemName: "quote.closing")
+                        .font(.system(size: displayMode == .export ? 16 : 12))
+                        .foregroundStyle(.white.opacity(0.3))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    Text("Collecting moments, one country at a time.")
+                        .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .serif))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .italic()
+                        .multilineTextAlignment(.center)
+                }
+
+                if displayMode == .export {
+                    Divider()
+                        .background(Color.white.opacity(0.15))
+                        .padding(.horizontal, 80)
+
+                    HStack(spacing: 8) {
+                        ForEach(0..<min(5, visitedCount), id: \.self) { _ in
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.yellow.opacity(0.7))
+                        }
+                    }
+                }
+
+                Text("My Journey · 2026")
+                    .font(.system(size: displayMode == .export ? metrics.footerSize : 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .tracking(1)
+            }
+
+            Spacer(minLength: 0)
         }
     }
+    
+    @ViewBuilder
+    private func minimalStat(value: String, label: String, icon: String) -> some View {
+        HStack(spacing: displayMode == .export ? 12 : 8) {
+            Image(systemName: icon)
+                .font(.system(size: displayMode == .export ? 18 : 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(width: displayMode == .export ? 32 : 24)
 
-    private var exportSubtitle: String {
-        switch theme {
-        case .minimal:
-            return "A personal map of places I've visited, worked, and lived."
-        case .dark:
-            return nextCountry.map { "Next stop: \($0.displayName)\($0.displayFlag.map { " \($0)" } ?? "")" } ?? "A growing record of places I've explored."
-        case .story:
-            return "A personal record of movement, memory, and belonging."
+            VStack(alignment: .leading, spacing: displayMode == .export ? 2 : 1) {
+                Text(value)
+                    .font(.system(size: displayMode == .export ? 28 : 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(label)
+                    .font(.system(size: displayMode == .export ? 13 : 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+
+            Spacer(minLength: 0)
         }
+        .padding(displayMode == .export ? 16 : 10)
+        .background(Color.white.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? 14 : 10, style: .continuous))
     }
 
-    private func exportStatCard(value: String, label: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    @ViewBuilder
+    private func darkStatCard(value: String, label: String, color: Color) -> some View {
+        VStack(spacing: displayMode == .export ? 8 : 4) {
             Text(value)
-                .font(.system(size: displayMode == .export ? 36 : 22, weight: .bold, design: .rounded))
+                .font(.system(size: displayMode == .export ? 32 : 20, weight: .bold, design: .rounded))
+                .foregroundStyle(color)
+            Text(label)
+                .font(.system(size: displayMode == .export ? 13 : 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.5))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, displayMode == .export ? 18 : 12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(color.opacity(0.1))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(color.opacity(0.3), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func storyStatItem(value: String, label: String, icon: String) -> some View {
+        VStack(spacing: displayMode == .export ? 10 : 6) {
+            Image(systemName: icon)
+                .font(.system(size: displayMode == .export ? 24 : 18))
+                .foregroundStyle(.white.opacity(0.6))
+
+            Text(value)
+                .font(.system(size: displayMode == .export ? 32 : 20, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
 
             Text(label)
-                .font(.system(size: displayMode == .export ? 18 : 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.62))
+                .font(.system(size: displayMode == .export ? 13 : 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.5))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, displayMode == .export ? 20 : 14)
-        .padding(.vertical, displayMode == .export ? 18 : 14)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? 22 : 18, style: .continuous))
+        .frame(width: displayMode == .export ? 100 : 70)
     }
 
     private var layoutMetrics: ShareLayoutMetrics {
@@ -1523,8 +1792,6 @@ private struct ShareLayoutMetrics {
     let mapCorner: CGFloat
     let captionSize: CGFloat
     let footerSize: CGFloat
-    let sectionSpacing: CGFloat
-    let statSpacing: CGFloat
 
     static let editor = ShareLayoutMetrics(
         eyebrowSize: 14,
@@ -1534,22 +1801,18 @@ private struct ShareLayoutMetrics {
         mapHeight: 170,
         mapCorner: 22,
         captionSize: 18,
-        footerSize: 12,
-        sectionSpacing: 18,
-        statSpacing: 10
+        footerSize: 12
     )
 
     static let export = ShareLayoutMetrics(
         eyebrowSize: 22,
-        titleSize: 66,
-        subtitleSize: 28,
-        brandSize: 24,
-        mapHeight: 760,
-        mapCorner: 34,
-        captionSize: 36,
-        footerSize: 22,
-        sectionSpacing: 28,
-        statSpacing: 16
+        titleSize: 56,
+        subtitleSize: 18,
+        brandSize: 20,
+        mapHeight: 1200,
+        mapCorner: 28,
+        captionSize: 28,
+        footerSize: 16
     )
 }
 
@@ -1995,25 +2258,22 @@ private struct ShareMiniMap: View {
 
     var body: some View {
         GeometryReader { proxy in
-            VStack {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.05), Color.white.opacity(0.015)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+            ZStack {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.05), Color.white.opacity(0.015)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
+                    )
 
-                    ShareRealMapBackdrop(countries: countries, selectedCountry: selectedCountry)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
-                }
-                .frame(width: min(proxy.size.width, 320), height: min(proxy.size.height, 168))
-                .shadow(color: Color.black.opacity(0.16), radius: 18, y: 10)
+                ShareRealMapBackdrop(countries: countries, selectedCountry: selectedCountry)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 12)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .shadow(color: Color.black.opacity(0.16), radius: 18, y: 10)
         }
     }
 }
