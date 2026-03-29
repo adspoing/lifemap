@@ -10,6 +10,7 @@ import UIKit
 import MapKit
 import CoreLocation
 import Combine
+import Photos
 
 private enum CountryStatus: String, CaseIterable, Identifiable {
     case visited
@@ -107,6 +108,34 @@ private enum WorldRegion: String, CaseIterable, Identifiable {
     }
 }
 
+private enum HomeListFilter: Identifiable {
+    case places
+    case worked
+    case lived
+
+    var id: String {
+        switch self {
+        case .places:
+            return "places"
+        case .worked:
+            return "worked"
+        case .lived:
+            return "lived"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .places:
+            return "Mapped Places"
+        case .worked:
+            return "Worked Places"
+        case .lived:
+            return "Lived Places"
+        }
+    }
+}
+
 private struct RegionDisplayMetadata {
     let title: String
     let searchAliases: [String]
@@ -118,22 +147,22 @@ private enum RegionDisplayPolicy {
         "TWN": RegionDisplayMetadata(
             title: "Taiwan",
             searchAliases: ["Taiwan", "Taiwan Region", "Chinese Taipei", "台灣", "台湾"],
-            flag: nil
+            flag: "🇹🇼"
         ),
         "PSE": RegionDisplayMetadata(
             title: "Palestine",
             searchAliases: ["Palestine", "Palestinian Territories", "巴勒斯坦"],
-            flag: nil
+            flag: "🇵🇸"
         ),
         "HKG": RegionDisplayMetadata(
             title: "Hong Kong",
             searchAliases: ["Hong Kong", "Hong Kong SAR", "香港"],
-            flag: nil
+            flag: "🇭🇰"
         ),
         "MAC": RegionDisplayMetadata(
             title: "Macao",
             searchAliases: ["Macao", "Macau", "Macao SAR", "澳门", "澳門"],
-            flag: nil
+            flag: "🇲🇴"
         )
     ]
 
@@ -371,6 +400,33 @@ private enum CountryBoundaryStore {
         boundariesByISO3[country.iso3] ?? boundariesByName[country.name]
     }
 
+    static func mapRect(for country: CountryRecord) -> MKMapRect? {
+        guard let boundary = boundary(for: country) else { return nil }
+
+        var rect: MKMapRect?
+        for polygon in boundary.polygons {
+            for coordinate in polygon {
+                let point = MKMapPoint(coordinate)
+                let pointRect = MKMapRect(origin: point, size: MKMapSize(width: 0, height: 0))
+                rect = rect.map { $0.union(pointRect) } ?? pointRect
+            }
+        }
+
+        guard let rect, !rect.isNull else { return nil }
+
+        let padded = rect.insetBy(dx: -rect.size.width * 0.18, dy: -rect.size.height * 0.18)
+        let minimumSize = MKMapSize(width: 450_000, height: 450_000)
+        let width = max(padded.size.width, minimumSize.width)
+        let height = max(padded.size.height, minimumSize.height)
+
+        return MKMapRect(
+            x: padded.midX - width / 2,
+            y: padded.midY - height / 2,
+            width: width,
+            height: height
+        )
+    }
+
     static func allCountries(statuses: [String: CountryStatus]) -> [CountryRecord] {
         allBoundaries
             .compactMap { boundary in
@@ -412,6 +468,8 @@ struct ContentView: View {
     @State private var countries = CountryRecord.persistedData
     @State private var showingAddCountry = false
     @State private var showingShare = false
+    @State private var selectedPlace: CountryRecord?
+    @State private var activeHomeFilter: HomeListFilter?
     @StateObject private var locationStore = CurrentLocationStore()
 
     var body: some View {
@@ -424,10 +482,7 @@ struct ContentView: View {
                     VStack(spacing: 22) {
                         header
                         homeMapCard
-                        statsSection
-                        explorationProgressSection
-                        actionButtons
-                        visitedCountriesSection
+                        RegionalProgressCard(countries: $countries)
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 18)
@@ -446,6 +501,16 @@ struct ContentView: View {
                 ShareMapView(countries: countries)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $activeHomeFilter) { filter in
+                PlaceListSheet(
+                    countries: $countries,
+                    title: filter.title,
+                    countriesToShow: filteredCountries(for: filter)
+                )
+            }
+            .navigationDestination(item: $selectedPlace) { place in
+                PlaceDetailView(countries: $countries, countryID: place.id)
             }
             .onChange(of: countries) { _, newValue in
                 CountryStatusStore.save(countries: newValue)
@@ -467,13 +532,6 @@ struct ContentView: View {
 
     private var visitedCount: Int {
         visitedCountries.count
-    }
-
-    private var regionalProgress: [(region: WorldRegion, visited: Int, total: Int)] {
-        WorldRegion.allCases.map { region in
-            let regionalCountries = countries.filter { $0.region == region }
-            return (region, regionalCountries.filter { $0.status != nil }.count, regionalCountries.count)
-        }
     }
 
     private var header: some View {
@@ -535,14 +593,20 @@ struct ContentView: View {
             WorldMapView(
                 countries: countries,
                 selectedCountry: nil,
-                showsHint: false,
+                showsHint: true,
                 allowsPan: true,
                 allowsZoom: true,
-                allowsSelection: false,
+                allowsSelection: true,
                 focusCoordinate: locationStore.coordinate,
-                focusSpan: MKCoordinateSpan(latitudeDelta: 14, longitudeDelta: 14)
+                focusSpan: MKCoordinateSpan(latitudeDelta: 14, longitudeDelta: 14),
+                onSelect: { country in
+                    selectedPlace = country
+                }
             )
                 .frame(height: 330)
+
+            statsSection
+            actionButtons
         }
         .padding(20)
         .background(AppPalette.card)
@@ -555,29 +619,27 @@ struct ContentView: View {
 
     private var statsSection: some View {
         HStack(spacing: 14) {
-            StatCard(title: "Places", value: "\(visitedCount)", icon: "globe.europe.africa.fill", tint: AppPalette.accent)
-            StatCard(title: "Worked", value: "\(workedCount)", icon: "briefcase.fill", tint: CountryStatus.worked.color)
-            StatCard(title: "Lived", value: "\(livedCount)", icon: "house.fill", tint: CountryStatus.lived.color)
-        }
-    }
-
-    private var explorationProgressSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Regional Progress")
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-
-            ForEach(regionalProgress, id: \.region.id) { item in
-                RegionProgressRow(region: item.region, visited: item.visited, total: item.total)
+            Button {
+                activeHomeFilter = .places
+            } label: {
+                StatCard(title: "Places", value: "\(visitedCount)", icon: "globe.europe.africa.fill", tint: AppPalette.accent)
             }
+            .buttonStyle(.plain)
+
+            Button {
+                activeHomeFilter = .worked
+            } label: {
+                StatCard(title: "Worked", value: "\(workedCount)", icon: "briefcase.fill", tint: CountryStatus.worked.color)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                activeHomeFilter = .lived
+            } label: {
+                StatCard(title: "Lived", value: "\(livedCount)", icon: "house.fill", tint: CountryStatus.lived.color)
+            }
+            .buttonStyle(.plain)
         }
-        .padding(18)
-        .background(AppPalette.card)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(AppPalette.cardBorder, lineWidth: 1)
-        )
     }
 
     private var actionButtons: some View {
@@ -619,57 +681,14 @@ struct ContentView: View {
         }
     }
 
-    private var visitedCountriesSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Highlighted Places")
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-
-            if visitedCountries.isEmpty {
-                Text("No places added yet. Start with somewhere you've visited and bring your map to life.")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(AppPalette.secondaryText)
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppPalette.card.opacity(0.72))
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 12)], spacing: 12) {
-                    ForEach(visitedCountries) { country in
-                        HStack(spacing: 12) {
-                            if let flag = country.displayFlag {
-                                Text(flag)
-                                    .font(.system(size: 28))
-                            } else {
-                                Image(systemName: "mappin.and.ellipse")
-                                    .font(.system(size: 22, weight: .semibold))
-                                    .foregroundStyle(AppPalette.highlight)
-                                    .frame(width: 28)
-                            }
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(country.displayName)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                if let status = country.status {
-                                    Label(status.title, systemImage: status.icon)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(status.color)
-                                }
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-                        .padding(14)
-                        .background(AppPalette.card.opacity(0.9))
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(AppPalette.cardBorder, lineWidth: 1)
-                        )
-                    }
-                }
-            }
+    private func filteredCountries(for filter: HomeListFilter) -> [CountryRecord] {
+        switch filter {
+        case .places:
+            return countries.filter { $0.status != nil }.sorted { $0.displayName < $1.displayName }
+        case .worked:
+            return countries.filter { $0.status == .worked }.sorted { $0.displayName < $1.displayName }
+        case .lived:
+            return countries.filter { $0.status == .lived }.sorted { $0.displayName < $1.displayName }
         }
     }
 }
@@ -681,6 +700,13 @@ private struct AddCountryView: View {
     @State private var searchText = ""
     @State private var selectedCountryID: CountryRecord.ID?
     @State private var selectedStatus: CountryStatus = .visited
+    @FocusState private var isSearchFieldFocused: Bool
+
+    private let defaultVisibleLimit = 80
+
+    private var listHeight: CGFloat {
+        searchText.isEmpty ? 380 : 520
+    }
 
     private var filteredCountries: [CountryRecord] {
         if searchText.isEmpty {
@@ -692,27 +718,44 @@ private struct AddCountryView: View {
         }
     }
 
+    private var visibleCountries: [CountryRecord] {
+        if searchText.isEmpty {
+            let prioritized = countries.sorted { lhs, rhs in
+                switch (lhs.status != nil, rhs.status != nil) {
+                case (true, false):
+                    return true
+                case (false, true):
+                    return false
+                default:
+                    return lhs.displayName < rhs.displayName
+                }
+            }
+            return Array(prioritized.prefix(defaultVisibleLimit))
+        }
+
+        return filteredCountries
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 AppPalette.background
                     .ignoresSafeArea()
 
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        searchField
+                VStack(alignment: .leading, spacing: 18) {
+                    searchField
 
-                        countryListCard
+                    countryListCard
 
-                        if let selectedCountry = selectedCountry {
-                            editorCard(for: selectedCountry)
-                        } else {
-                            emptySelectionCard
-                        }
+                    if let selectedCountry = selectedCountry {
+                        editorCard(for: selectedCountry)
+                    } else {
+                        emptySelectionCard
                     }
-                    .padding(20)
                 }
+                .padding(20)
             }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") {
@@ -740,6 +783,7 @@ private struct AddCountryView: View {
             TextField("Search place or region", text: $searchText)
                 .textInputAutocapitalization(.words)
                 .foregroundStyle(.white)
+                .focused($isSearchFieldFocused)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -765,53 +809,63 @@ private struct AddCountryView: View {
                     .foregroundStyle(AppPalette.secondaryText)
             }
 
-            LazyVStack(spacing: 10) {
-                ForEach(filteredCountries) { country in
-                    Button {
-                        selectedCountryID = country.id
-                        selectedStatus = country.status ?? .visited
-                    } label: {
-                        HStack(spacing: 12) {
-                            if let flag = country.displayFlag {
-                                Text(flag)
-                                    .font(.system(size: 24))
-                            } else {
-                                Image(systemName: "mappin.and.ellipse")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(AppPalette.highlight)
-                                    .frame(width: 24)
-                            }
+            if searchText.isEmpty && filteredCountries.count > visibleCountries.count {
+                Text("Showing the first \(visibleCountries.count) places for speed. Search to narrow the full list.")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppPalette.secondaryText)
+            }
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(country.displayName)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.white)
-
-                                if let status = country.status {
-                                    Label(status.title, systemImage: status.icon)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(status.color)
+            ScrollView(showsIndicators: true) {
+                LazyVStack(spacing: 10) {
+                    ForEach(visibleCountries) { country in
+                        Button {
+                            selectedCountryID = country.id
+                            selectedStatus = country.status ?? .visited
+                            isSearchFieldFocused = false
+                        } label: {
+                            HStack(spacing: 12) {
+                                if let flag = country.displayFlag {
+                                    Text(flag)
+                                        .font(.system(size: 24))
                                 } else {
-                                    Text("Not added yet")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(AppPalette.secondaryText)
+                                    Image(systemName: "mappin.circle.fill")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(AppPalette.highlight)
+                                        .frame(width: 24)
                                 }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(country.displayName)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.white)
+
+                                    if let status = country.status {
+                                        Label(status.title, systemImage: status.icon)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(status.color)
+                                    } else {
+                                        Text("Not added yet")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(AppPalette.secondaryText)
+                                    }
+                                }
+
+                                Spacer()
+
+                                Image(systemName: selectedCountryID == country.id ? "checkmark.circle.fill" : "chevron.right")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(selectedCountryID == country.id ? AppPalette.highlight : AppPalette.secondaryText)
                             }
-
-                            Spacer()
-
-                            Image(systemName: selectedCountryID == country.id ? "checkmark.circle.fill" : "chevron.right")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(selectedCountryID == country.id ? AppPalette.highlight : AppPalette.secondaryText)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 14)
+                            .background(AppPalette.card.opacity(selectedCountryID == country.id ? 1 : 0.76))
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
-                        .background(AppPalette.card.opacity(selectedCountryID == country.id ? 1 : 0.76))
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+            .frame(maxHeight: listHeight)
         }
         .padding(18)
         .background(AppPalette.card)
@@ -921,6 +975,361 @@ private struct AddCountryView: View {
     }
 }
 
+private struct PlaceDetailView: View {
+    @Binding var countries: [CountryRecord]
+    let countryID: CountryRecord.ID
+    @State private var focusedCountryID: CountryRecord.ID
+    @State private var draftStatus: CountryStatus?
+
+    init(countries: Binding<[CountryRecord]>, countryID: CountryRecord.ID) {
+        _countries = countries
+        self.countryID = countryID
+        _focusedCountryID = State(initialValue: countryID)
+        let currentCountry = countries.wrappedValue.first(where: { $0.id == countryID })
+        _draftStatus = State(initialValue: currentCountry?.status)
+    }
+
+    private var country: CountryRecord? {
+        countries.first(where: { $0.id == focusedCountryID })
+    }
+
+    private var nearbyRegionCount: Int {
+        guard let country else { return 0 }
+        return countries.filter { $0.region == country.region && $0.status != nil }.count
+    }
+
+    private var hasUnsavedStatusChanges: Bool {
+        guard let country else { return false }
+        return country.status != draftStatus
+    }
+
+    var body: some View {
+        Group {
+            if let country {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ZStack(alignment: .bottomLeading) {
+                            WorldMapView(
+                                countries: countries,
+                                selectedCountry: country.id,
+                                showsHint: false,
+                                allowsPan: true,
+                                allowsZoom: true,
+                                allowsSelection: true,
+                                focusRect: CountryBoundaryStore.mapRect(for: country),
+                                onSelect: { selectedCountry in
+                                    focusedCountryID = selectedCountry.id
+                                }
+                            )
+                            .frame(height: 560)
+                            .clipShape(RoundedRectangle(cornerRadius: 0, style: .continuous))
+                            .overlay(alignment: .bottom) {
+                                LinearGradient(
+                                    colors: [Color.clear, Color.black.opacity(0.34)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: 180)
+                                .allowsHitTesting(false)
+                            }
+
+                            detailHeader(for: country)
+                                .padding(.horizontal, 20)
+                                .offset(y: 28)
+                        }
+
+                        VStack(alignment: .leading, spacing: 18) {
+                            statusPanel(for: country)
+                            insightsPanel(for: country)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 34)
+                    }
+                    .padding(.bottom, 20)
+                }
+                .background(AppPalette.background.ignoresSafeArea())
+                .navigationTitle(country.displayName)
+                .navigationBarTitleDisplayMode(.inline)
+                .onChange(of: focusedCountryID) { _, newValue in
+                    draftStatus = countries.first(where: { $0.id == newValue })?.status
+                }
+            } else {
+                Color.clear
+                    .background(AppPalette.background.ignoresSafeArea())
+            }
+        }
+    }
+
+    private func detailHeader(for country: CountryRecord) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Place Focus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppPalette.highlight)
+
+                    HStack(spacing: 10) {
+                        Text(country.displayName)
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+
+                        if let flag = country.displayFlag {
+                            Text(flag)
+                                .font(.system(size: 24))
+                        }
+                    }
+
+                    Text("Tap the map to switch focus.")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AppPalette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer()
+
+                if let status = country.status {
+                    Text(status.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(status.color)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(status.color.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppPalette.card.opacity(0.90))
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(AppPalette.cardBorder, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.22), radius: 20, y: 12)
+    }
+
+    private func statusPanel(for country: CountryRecord) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Your Status")
+                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+
+            Text(draftStatus?.title ?? "Not added yet")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(draftStatus?.color ?? AppPalette.secondaryText)
+
+            ForEach(CountryStatus.allCases) { status in
+                Button {
+                    draftStatus = status
+                } label: {
+                    HStack {
+                        Label(status.title, systemImage: status.icon)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+
+                        Spacer()
+
+                        Image(systemName: draftStatus == status ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(draftStatus == status ? status.color : AppPalette.secondaryText)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .background(AppPalette.card.opacity(draftStatus == status ? 1 : 0.72))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                saveStatus(for: country.id)
+            } label: {
+                Text("Save Status")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(hasUnsavedStatusChanges ? .black : AppPalette.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        Group {
+                            if hasUnsavedStatusChanges {
+                                LinearGradient(
+                                    colors: [AppPalette.highlight, Color(red: 0.85, green: 0.97, blue: 0.72)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            } else {
+                                AppPalette.card.opacity(0.76)
+                            }
+                        }
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(hasUnsavedStatusChanges ? Color.clear : AppPalette.cardBorder, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasUnsavedStatusChanges)
+            .opacity(hasUnsavedStatusChanges ? 1 : 0.9)
+
+            if draftStatus != nil {
+                Button(role: .destructive) {
+                    draftStatus = nil
+                } label: {
+                    Text("Remove from map")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.95, green: 0.43, blue: 0.43))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(AppPalette.card.opacity(0.76))
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(Color(red: 0.95, green: 0.43, blue: 0.43).opacity(0.25), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .background(AppPalette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(AppPalette.cardBorder, lineWidth: 1)
+        )
+    }
+
+    private func insightsPanel(for country: CountryRecord) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Quick Insights")
+                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+
+            HStack(spacing: 12) {
+                StatCard(title: "Region", value: country.region.rawValue, icon: "square.stack.3d.up.fill", tint: country.region.tint)
+                StatCard(title: "Nearby Mapped", value: "\(nearbyRegionCount)", icon: "globe.asia.australia.fill", tint: AppPalette.highlight)
+            }
+
+            Text("Map labels and boundaries are for travel logging only and do not represent a political position.")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppPalette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func saveStatus(for id: CountryRecord.ID) {
+        guard let index = countries.firstIndex(where: { $0.id == id }) else { return }
+        countries[index].status = draftStatus
+    }
+}
+
+private struct PlaceListSheet: View {
+    @Binding var countries: [CountryRecord]
+    let title: String
+    let countriesToShow: [CountryRecord]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppPalette.background
+                    .ignoresSafeArea()
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if countriesToShow.isEmpty {
+                            Text("Nothing here yet.")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(AppPalette.secondaryText)
+                                .padding(18)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(AppPalette.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        } else {
+                            ForEach(countriesToShow) { country in
+                                PlaceListRow(country: country) {
+                                    removeCountry(country.id)
+                                }
+                            }
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") {
+                        dismiss()
+                    }
+                    .foregroundStyle(.white)
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(title)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+    }
+
+    private func removeCountry(_ id: CountryRecord.ID) {
+        guard let index = countries.firstIndex(where: { $0.id == id }) else { return }
+        countries[index].status = nil
+    }
+}
+
+private struct PlaceListRow: View {
+    let country: CountryRecord
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let flag = country.displayFlag {
+                Text(flag)
+                    .font(.system(size: 26))
+            } else {
+                Image(systemName: "mappin.circle.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(AppPalette.highlight)
+                    .frame(width: 28)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(country.displayName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+
+                if let status = country.status {
+                    Label(status.title, systemImage: status.icon)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(status.color)
+                }
+            }
+
+            Spacer()
+
+            Button(role: .destructive, action: onDelete) {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.95, green: 0.43, blue: 0.43))
+                    .padding(10)
+                    .background(Color.white.opacity(0.04))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(AppPalette.card.opacity(0.92))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(AppPalette.cardBorder, lineWidth: 1)
+        )
+    }
+}
+
 private struct ShareMapView: View {
     let countries: [CountryRecord]
     @Environment(\.dismiss) private var dismiss
@@ -928,19 +1337,16 @@ private struct ShareMapView: View {
     @State private var selectedTheme: ShareTheme = .minimal
     @State private var caption = ""
     @State private var isRenderingShareAsset = false
+    @State private var isSavingToPhotos = false
     @State private var renderedShareURL: URL?
     @State private var renderedPreviewImage: UIImage?
     @State private var alertMessage = ""
     @State private var showingAlert = false
 
-    private let exportSize = CGSize(width: 1080, height: 1920)
+    private let exportCanvasSize = CGSize(width: 390, height: 844)
 
     private var visitedCount: Int {
         countries.filter { $0.status != nil }.count
-    }
-
-    private var nextCountry: CountryRecord? {
-        countries.first(where: { $0.status == nil })
     }
 
     private var suggestedCaptions: [String] {
@@ -960,16 +1366,6 @@ private struct ShareMapView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
                         headerSection
-
-                        SharePreviewCard(
-                            countries: countries,
-                            theme: selectedTheme,
-                            caption: effectiveCaption,
-                            displayMode: .editor
-                        )
-                        .aspectRatio(9.0 / 16.0, contentMode: .fit)
-                        .shadow(color: Color.black.opacity(0.28), radius: 26, y: 16)
-
                         themePicker
                         captionSection
                         actionRow
@@ -978,7 +1374,7 @@ private struct ShareMapView: View {
                     .padding(20)
                 }
 
-                if isRenderingShareAsset {
+                if isRenderingShareAsset || isSavingToPhotos {
                     loadingOverlay
                 }
             }
@@ -1026,12 +1422,12 @@ private struct ShareMapView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(AppPalette.highlight)
 
-            Text("Turn your map into a vertical story card.")
+            Text("Generate a clean vertical share card.")
                 .font(.system(size: 28, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("Pick a template, edit the caption, then generate the final poster before downloading or sharing.")
+            Text("Pick a template, add a caption, then generate the final poster before downloading or sharing.")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(AppPalette.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1051,13 +1447,16 @@ private struct ShareMapView: View {
                             selectedTheme = theme
                         }
                     } label: {
-                        VStack(alignment: .leading, spacing: 8) {
+                        HStack {
                             Text(theme.title)
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
-                            Text(themeDescription(for: theme))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(selectedTheme == theme ? Color.black.opacity(0.72) : AppPalette.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
+
+                            Spacer()
+
+                            if selectedTheme == theme {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                            }
                         }
                         .foregroundStyle(selectedTheme == theme ? .black : .white)
                         .padding(14)
@@ -1072,17 +1471,6 @@ private struct ShareMapView: View {
                     .buttonStyle(.plain)
                 }
             }
-        }
-    }
-
-    private func themeDescription(for theme: ShareTheme) -> String {
-        switch theme {
-        case .minimal:
-            return "Clean poster for reposts and profile highlights"
-        case .dark:
-            return "Stat-heavy card with progress energy"
-        case .story:
-            return "Narrative cover for social stories and captions"
         }
     }
 
@@ -1197,7 +1585,7 @@ private struct ShareMapView: View {
                 actionButton(
                     title: "Download",
                     systemImage: "arrow.down.circle",
-                    disabled: renderedPreviewImage == nil || isRenderingShareAsset
+                    disabled: renderedShareURL == nil || isRenderingShareAsset || isSavingToPhotos
                 ) {
                     saveToPhotos()
                 }
@@ -1235,7 +1623,7 @@ private struct ShareMapView: View {
                     .tint(.white)
                     .scaleEffect(1.2)
 
-                Text("Generating your share card...")
+                Text(loadingMessage)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
             }
@@ -1249,6 +1637,13 @@ private struct ShareMapView: View {
             )
         }
         .transition(.opacity)
+    }
+
+    private var loadingMessage: String {
+        if isSavingToPhotos {
+            return "Saving to Photos..."
+        }
+        return "Generating your share card..."
     }
 
     private func actionButton(title: String, systemImage: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -1283,11 +1678,11 @@ private struct ShareMapView: View {
             caption: effectiveCaption,
             displayMode: .export
         )
-        .frame(width: exportSize.width, height: exportSize.height)
+        .frame(width: exportCanvasSize.width, height: exportCanvasSize.height)
 
         let renderer = ImageRenderer(content: exportView)
         renderer.scale = 3
-        renderer.proposedSize = ProposedViewSize(exportSize)
+        renderer.proposedSize = ProposedViewSize(exportCanvasSize)
 
         guard let image = renderer.uiImage, let data = image.pngData() else {
             alertMessage = "Couldn't generate the share image yet. Please try again."
@@ -1309,13 +1704,15 @@ private struct ShareMapView: View {
     }
 
     private func saveToPhotos() {
-        guard let renderedPreviewImage else {
+        guard let renderedShareURL else {
             alertMessage = "The share image isn't ready yet."
             showingAlert = true
             return
         }
 
-        PhotoSaveCoordinator.shared.save(image: renderedPreviewImage) { success in
+        isSavingToPhotos = true
+        PhotoSaveCoordinator.shared.saveImageFile(at: renderedShareURL) { success in
+            isSavingToPhotos = false
             alertMessage = success ? "Saved to Photos." : "Saving to Photos failed. Check photo permissions and try again."
             showingAlert = true
         }
@@ -1337,449 +1734,304 @@ private struct SharePreviewCard: View {
         countries.filter { $0.status != nil }.count
     }
 
-    private var nextCountry: CountryRecord? {
-        countries.first(where: { $0.status == nil })
-    }
-
     var body: some View {
         ZStack {
             previewBackground
+            decorativeBackground
             previewContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(displayMode == .editor ? 24 : 0)
-        .overlay(alignment: .topTrailing) {
-            if displayMode == .editor {
-                Label("Live Preview", systemImage: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AppPalette.highlight)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.black.opacity(0.20))
-                    .clipShape(Capsule())
-                    .padding(14)
-            }
-        }
+        .padding(.horizontal, layoutMetrics.outerHorizontalPadding)
+        .padding(.vertical, layoutMetrics.outerVerticalPadding)
     }
 
     @ViewBuilder
     private var previewBackground: some View {
-        switch theme {
-        case .minimal:
-            LinearGradient(
-                colors: [Color.black, AppPalette.card],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .dark:
-            LinearGradient(
-                colors: [Color(red: 0.03, green: 0.09, blue: 0.15), Color(red: 0.03, green: 0.25, blue: 0.34)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .story:
-            LinearGradient(
-                colors: [Color(red: 0.07, green: 0.11, blue: 0.09), Color(red: 0.12, green: 0.26, blue: 0.20)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        palette.background
+    }
+
+    @ViewBuilder
+    private var decorativeBackground: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [palette.glow.opacity(0.30), .clear],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: size.width * 0.52
+                        )
+                    )
+                    .frame(width: size.width * 0.95, height: size.width * 0.95)
+                    .offset(x: size.width * 0.25, y: -size.height * 0.10)
+
+                RoundedRectangle(cornerRadius: 72, style: .continuous)
+                    .fill(palette.panel.opacity(0.16))
+                    .frame(width: size.width * 0.86, height: size.height * 0.24)
+                    .blur(radius: 2)
+                    .offset(x: -size.width * 0.10, y: size.height * 0.34)
+            }
         }
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
     private var previewContent: some View {
-        exportContent
+        let metrics = layoutMetrics
+
+        VStack(alignment: .leading, spacing: metrics.sectionSpacing) {
+            topHeader(metrics: metrics)
+            mapHero(metrics: metrics)
+            statsStrip(metrics: metrics)
+            quotePanel(metrics: metrics)
+            Spacer(minLength: 0)
+            footer(metrics: metrics)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
-    private var exportContent: some View {
-        let metrics = layoutMetrics
-        
-        switch theme {
-        case .minimal:
-            minimalDesign(metrics: metrics)
-        case .dark:
-            darkDesign(metrics: metrics)
-        case .story:
-            storyDesign(metrics: metrics)
+    private func topHeader(metrics: ShareLayoutMetrics) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(palette.eyebrow)
+                    .font(.system(size: metrics.eyebrowSize, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.accent.opacity(0.96))
+                    .tracking(1.2)
+
+                Text(headerTitle)
+                    .font(.system(size: metrics.titleSize, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .trailing, spacing: 12) {
+                Text("\(visitedCount)")
+                    .font(.system(size: metrics.counterSize, weight: .heavy, design: .rounded))
+                    .foregroundStyle(palette.primaryText)
+
+                Text("Places mapped")
+                    .font(.system(size: metrics.brandSize, weight: .semibold, design: .rounded))
+                    .foregroundStyle(palette.secondaryText)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 18)
+            .background(palette.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(palette.stroke, lineWidth: 1)
+            )
+            .frame(width: metrics.counterCardWidth, alignment: .trailing)
         }
     }
-    
-    @ViewBuilder
-    private func minimalDesign(metrics: ShareLayoutMetrics) -> some View {
-        VStack(spacing: 0) {
-            // Top section - Title
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("LifeMap")
-                        .font(.system(size: displayMode == .export ? metrics.brandSize : 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.6))
 
-                    Text("\(visitedCount) Places")
-                        .font(.system(size: displayMode == .export ? metrics.titleSize : 24, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+    @ViewBuilder
+    private func mapHero(metrics: ShareLayoutMetrics) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Your world")
+                    .font(.system(size: metrics.brandSize, weight: .semibold, design: .rounded))
+                    .foregroundStyle(palette.primaryText)
 
                 Spacer()
 
-                // Decorative element
-                ZStack {
-                    Circle()
-                        .stroke(Color.white.opacity(0.15), lineWidth: 1.5)
-                        .frame(width: displayMode == .export ? 60 : 40, height: displayMode == .export ? 60 : 40)
-                    Text("\(visitedCount)")
-                        .font(.system(size: displayMode == .export ? 20 : 14, weight: .bold))
-                        .foregroundStyle(.white)
-                }
+                Text("LifeMap")
+                    .font(.system(size: metrics.mapMetaSize, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.secondaryText)
             }
-            .padding(.bottom, displayMode == .export ? 24 : 12)
 
-            // Map section - Full width, prominent
             ShareMiniMap(
                 countries: countries,
                 selectedCountry: nil
             )
             .frame(maxWidth: .infinity)
-            .frame(height: displayMode == .export ? metrics.mapHeight : 200)
-            .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous))
+            .frame(height: metrics.mapHeight)
+            .clipShape(RoundedRectangle(cornerRadius: metrics.mapCorner, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                RoundedRectangle(cornerRadius: metrics.mapCorner, style: .continuous)
+                    .strokeBorder(palette.stroke, lineWidth: 1.2)
             )
-            .padding(.bottom, displayMode == .export ? 28 : 14)
-
-            // Stats row
-            HStack(spacing: displayMode == .export ? 20 : 10) {
-                minimalStat(value: "\(visitedCount)", label: "Visited", icon: "globe")
-                minimalStat(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", icon: "briefcase.fill")
-                minimalStat(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", icon: "house.fill")
-            }
-            .padding(.bottom, displayMode == .export ? 32 : 14)
-
-            // Caption section
-            VStack(alignment: .leading, spacing: displayMode == .export ? 12 : 6) {
-                if !caption.isEmpty {
-                    Text(caption)
-                        .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: displayMode == .export ? 12 : 10))
-                    Text("Shared from LifeMap")
-                        .font(.system(size: displayMode == .export ? metrics.footerSize : 11, weight: .medium))
-                }
-                .foregroundStyle(.white.opacity(0.4))
-            }
-
-            Spacer(minLength: 0)
         }
-    }
-    
-    @ViewBuilder
-    private func darkDesign(metrics: ShareLayoutMetrics) -> some View {
-        ZStack {
-            // Decorative gradient orbs (only for export)
-            if displayMode == .export {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.blue.opacity(0.15), .clear],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: 300
-                        )
-                    )
-                    .frame(width: 400, height: 400)
-                    .position(x: 200, y: 300)
-
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.purple.opacity(0.1), .clear],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: 250
-                        )
-                    )
-                    .frame(width: 300, height: 300)
-                    .position(x: 900, y: 600)
-            }
-
-            VStack(spacing: 0) {
-                // Header with progress
-                HStack {
-                    VStack(alignment: .leading, spacing: displayMode == .export ? 6 : 4) {
-                        Text("WORLD EXPLORER")
-                            .font(.system(size: displayMode == .export ? 14 : 11, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.blue.opacity(0.8))
-                            .tracking(2)
-
-                        Text("\(visitedCount)")
-                            .font(.system(size: displayMode == .export ? 72 : 36, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-
-                        Text("of 195 countries")
-                            .font(.system(size: displayMode == .export ? metrics.subtitleSize : 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
-
-                    Spacer()
-
-                    // Progress ring
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white.opacity(0.1), lineWidth: displayMode == .export ? 8 : 4)
-                            .frame(width: displayMode == .export ? 100 : 50, height: displayMode == .export ? 100 : 50)
-
-                        Circle()
-                            .trim(from: 0, to: CGFloat(min(1.0, Double(visitedCount) / 195.0)))
-                            .stroke(
-                                LinearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom),
-                                style: StrokeStyle(lineWidth: displayMode == .export ? 8 : 4, lineCap: .round)
-                            )
-                            .frame(width: displayMode == .export ? 100 : 50, height: displayMode == .export ? 100 : 50)
-                            .rotationEffect(.degrees(-90))
-
-                        Text("\(Int(Double(visitedCount) / 195.0 * 100))%")
-                            .font(.system(size: displayMode == .export ? 20 : 10, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                }
-                .padding(.bottom, displayMode == .export ? 32 : 14)
-
-                // Map
-                ShareMiniMap(
-                    countries: countries,
-                    selectedCountry: nil
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: displayMode == .export ? metrics.mapHeight : 200)
-                .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous)
-                        .strokeBorder(Color.blue.opacity(0.3), lineWidth: 1.5)
-                )
-                .padding(.bottom, displayMode == .export ? 28 : 14)
-
-                // Next destination hint
-                if let next = nextCountry {
-                    HStack(spacing: 12) {
-                        Image(systemName: "airplane.circle.fill")
-                            .font(.system(size: displayMode == .export ? 24 : 16))
-                            .foregroundStyle(.blue)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Next stop")
-                                .font(.system(size: displayMode == .export ? 12 : 10, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.5))
-                            Text("\(next.displayName) \(next.displayFlag ?? "")")
-                                .font(.system(size: displayMode == .export ? 18 : 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-
-                        Spacer()
-                    }
-                    .padding(.horizontal, displayMode == .export ? 20 : 12)
-                    .padding(.vertical, displayMode == .export ? 16 : 10)
-                    .background(Color.white.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.bottom, displayMode == .export ? 24 : 12)
-                }
-
-                // Stats
-                HStack(spacing: displayMode == .export ? 16 : 10) {
-                    darkStatCard(value: "\(visitedCount)", label: "Visited", color: .blue)
-                    darkStatCard(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", color: .purple)
-                    darkStatCard(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", color: .green)
-                }
-                .padding(.bottom, displayMode == .export ? 28 : 14)
-
-                // Footer
-                VStack(spacing: 8) {
-                    if !caption.isEmpty {
-                        Text(caption)
-                            .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.center)
-                    }
-
-                    Text("LifeMap · 2026")
-                        .font(.system(size: displayMode == .export ? metrics.footerSize : 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.35))
-                }
-
-                Spacer(minLength: 0)
-            }
-        }
-    }
-    
-    @ViewBuilder
-    private func storyDesign(metrics: ShareLayoutMetrics) -> some View {
-        VStack(spacing: 0) {
-            // Map section first - the hero
-            ShareMiniMap(
-                countries: countries,
-                selectedCountry: nil
-            )
-            .frame(maxWidth: .infinity)
-            .frame(height: displayMode == .export ? metrics.mapHeight : 200)
-            .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: displayMode == .export ? metrics.mapCorner : 16, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [Color.green.opacity(0.3), Color.teal.opacity(0.15), Color.green.opacity(0.3)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.5
-                    )
-            )
-            .padding(.bottom, displayMode == .export ? 24 : 12)
-
-            // Journey stats with icons
-            HStack(spacing: displayMode == .export ? 20 : 12) {
-                storyStatItem(value: "\(visitedCount)", label: "Countries", icon: "globe.americas.fill")
-
-                if displayMode == .export {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.15))
-                        .frame(width: 1, height: 40)
-                }
-
-                storyStatItem(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", icon: "briefcase.fill")
-
-                if displayMode == .export {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.15))
-                        .frame(width: 1, height: 40)
-                }
-
-                storyStatItem(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", icon: "house.fill")
-            }
-            .padding(.bottom, displayMode == .export ? 24 : 12)
-
-            // Personal caption area
-            VStack(spacing: displayMode == .export ? 12 : 8) {
-                if !caption.isEmpty {
-                    Image(systemName: "quote.opening")
-                        .font(.system(size: displayMode == .export ? 16 : 12))
-                        .foregroundStyle(.white.opacity(0.3))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    
-                    Text(caption)
-                        .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.center)
-                    
-                    Image(systemName: "quote.closing")
-                        .font(.system(size: displayMode == .export ? 16 : 12))
-                        .foregroundStyle(.white.opacity(0.3))
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                } else {
-                    Text("Collecting moments, one country at a time.")
-                        .font(.system(size: displayMode == .export ? metrics.captionSize : 14, weight: .medium, design: .serif))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .italic()
-                        .multilineTextAlignment(.center)
-                }
-
-                if displayMode == .export {
-                    Divider()
-                        .background(Color.white.opacity(0.15))
-                        .padding(.horizontal, 80)
-
-                    HStack(spacing: 8) {
-                        ForEach(0..<min(5, visitedCount), id: \.self) { _ in
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.yellow.opacity(0.7))
-                        }
-                    }
-                }
-
-                Text("My Journey · 2026")
-                    .font(.system(size: displayMode == .export ? metrics.footerSize : 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.4))
-                    .tracking(1)
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-    
-    @ViewBuilder
-    private func minimalStat(value: String, label: String, icon: String) -> some View {
-        HStack(spacing: displayMode == .export ? 12 : 8) {
-            Image(systemName: icon)
-                .font(.system(size: displayMode == .export ? 18 : 14, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(width: displayMode == .export ? 32 : 24)
-
-            VStack(alignment: .leading, spacing: displayMode == .export ? 2 : 1) {
-                Text(value)
-                    .font(.system(size: displayMode == .export ? 28 : 18, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                Text(label)
-                    .font(.system(size: displayMode == .export ? 13 : 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(displayMode == .export ? 16 : 10)
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: displayMode == .export ? 14 : 10, style: .continuous))
-    }
-
-    @ViewBuilder
-    private func darkStatCard(value: String, label: String, color: Color) -> some View {
-        VStack(spacing: displayMode == .export ? 8 : 4) {
-            Text(value)
-                .font(.system(size: displayMode == .export ? 32 : 20, weight: .bold, design: .rounded))
-                .foregroundStyle(color)
-            Text(label)
-                .font(.system(size: displayMode == .export ? 13 : 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.5))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, displayMode == .export ? 18 : 12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(color.opacity(0.1))
-        )
+        .padding(22)
+        .background(palette.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(color.opacity(0.3), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .strokeBorder(palette.stroke, lineWidth: 1)
         )
     }
 
     @ViewBuilder
-    private func storyStatItem(value: String, label: String, icon: String) -> some View {
-        VStack(spacing: displayMode == .export ? 10 : 6) {
-            Image(systemName: icon)
-                .font(.system(size: displayMode == .export ? 24 : 18))
-                .foregroundStyle(.white.opacity(0.6))
+    private func statsStrip(metrics: ShareLayoutMetrics) -> some View {
+        HStack(spacing: 14) {
+            posterStat(value: "\(visitedCount)", label: "Visited", tint: palette.accent)
+            posterStat(value: "\(countries.filter { $0.status == .worked }.count)", label: "Worked", tint: palette.workedTint)
+            posterStat(value: "\(countries.filter { $0.status == .lived }.count)", label: "Lived", tint: palette.livedTint)
+        }
+    }
+
+    @ViewBuilder
+    private func quotePanel(metrics: ShareLayoutMetrics) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Caption")
+                .font(.system(size: metrics.brandSize, weight: .semibold, design: .rounded))
+                .foregroundStyle(palette.secondaryText)
+
+            Text(caption.isEmpty ? defaultPosterCaption : caption)
+                .font(.system(size: metrics.captionSize, weight: .semibold, design: .rounded))
+                .foregroundStyle(palette.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Rectangle()
+                .fill(palette.stroke)
+                .frame(height: 1)
+
+            HStack {
+                Text("Share your map snapshot.")
+                    .font(.system(size: metrics.footerSize, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+
+                Spacer()
+
+                Text("LifeMap")
+                    .font(.system(size: metrics.footerSize, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.accent)
+            }
+        }
+        .padding(24)
+        .background(palette.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .strokeBorder(palette.stroke, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func footer(metrics: ShareLayoutMetrics) -> some View {
+        HStack {
+            Text(theme.title.uppercased())
+                .font(.system(size: metrics.footerSize, weight: .bold, design: .rounded))
+                .foregroundStyle(palette.secondaryText)
+                .tracking(1.1)
+
+            Spacer()
+
+            Text("2026")
+                .font(.system(size: metrics.footerSize, weight: .semibold, design: .rounded))
+                .foregroundStyle(palette.secondaryText)
+        }
+    }
+
+    @ViewBuilder
+    private func posterStat(value: String, label: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Capsule()
+                .fill(tint)
+                .frame(width: 28, height: 5)
 
             Text(value)
-                .font(.system(size: displayMode == .export ? 32 : 20, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .font(.system(size: 28, weight: .bold, design: .rounded))
+                .foregroundStyle(palette.primaryText)
 
             Text(label)
-                .font(.system(size: displayMode == .export ? 13 : 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.5))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(palette.secondaryText)
         }
-        .frame(width: displayMode == .export ? 100 : 70)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 18)
+        .background(palette.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(palette.stroke, lineWidth: 1)
+        )
     }
 
     private var layoutMetrics: ShareLayoutMetrics {
-        displayMode == .export ? .export : .editor
+        switch displayMode {
+        case .editor:
+            return .editor
+        case .export:
+            return .export
+        }
+    }
+
+    private var headerTitle: String {
+        switch theme {
+        case .minimal:
+            return "A quiet map of the places that shaped me"
+        case .dark:
+            return "Movement, work, and home"
+        case .story:
+            return "Places that became chapters"
+        }
+    }
+
+    private var defaultPosterCaption: String {
+        "A visual diary of the places that shaped me."
+    }
+
+    private var palette: SharePosterPalette {
+        switch theme {
+        case .minimal:
+            return SharePosterPalette(
+                background: LinearGradient(
+                    colors: [Color(red: 0.09, green: 0.10, blue: 0.12), Color(red: 0.18, green: 0.19, blue: 0.22)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                panel: Color.white.opacity(0.07),
+                stroke: Color.white.opacity(0.14),
+                primaryText: Color.white,
+                secondaryText: Color.white.opacity(0.68),
+                accent: Color(red: 0.98, green: 0.86, blue: 0.61),
+                glow: Color(red: 0.98, green: 0.86, blue: 0.61),
+                workedTint: Color(red: 0.58, green: 0.80, blue: 1.0),
+                livedTint: Color(red: 0.56, green: 0.88, blue: 0.72),
+                eyebrow: "EDITORIAL POSTER"
+            )
+        case .dark:
+            return SharePosterPalette(
+                background: LinearGradient(
+                    colors: [Color(red: 0.02, green: 0.08, blue: 0.14), Color(red: 0.05, green: 0.20, blue: 0.27)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                panel: Color.white.opacity(0.06),
+                stroke: Color(red: 0.46, green: 0.86, blue: 1.0).opacity(0.24),
+                primaryText: Color.white,
+                secondaryText: Color.white.opacity(0.68),
+                accent: Color(red: 0.46, green: 0.86, blue: 1.0),
+                glow: Color(red: 0.33, green: 0.72, blue: 1.0),
+                workedTint: Color(red: 0.73, green: 0.82, blue: 1.0),
+                livedTint: Color(red: 0.43, green: 0.88, blue: 0.76),
+                eyebrow: "MOTION REPORT"
+            )
+        case .story:
+            return SharePosterPalette(
+                background: LinearGradient(
+                    colors: [Color(red: 0.16, green: 0.10, blue: 0.08), Color(red: 0.34, green: 0.19, blue: 0.13)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                panel: Color.white.opacity(0.07),
+                stroke: Color(red: 1.0, green: 0.78, blue: 0.60).opacity(0.22),
+                primaryText: Color.white,
+                secondaryText: Color.white.opacity(0.70),
+                accent: Color(red: 1.0, green: 0.78, blue: 0.60),
+                glow: Color(red: 1.0, green: 0.62, blue: 0.36),
+                workedTint: Color(red: 0.96, green: 0.70, blue: 0.48),
+                livedTint: Color(red: 0.76, green: 0.88, blue: 0.56),
+                eyebrow: "JOURNEY STORY"
+            )
+        }
     }
 }
 
@@ -1788,32 +2040,63 @@ private struct ShareLayoutMetrics {
     let titleSize: CGFloat
     let subtitleSize: CGFloat
     let brandSize: CGFloat
+    let counterSize: CGFloat
     let mapHeight: CGFloat
     let mapCorner: CGFloat
+    let mapMetaSize: CGFloat
     let captionSize: CGFloat
     let footerSize: CGFloat
+    let sectionSpacing: CGFloat
+    let outerHorizontalPadding: CGFloat
+    let outerVerticalPadding: CGFloat
+    let counterCardWidth: CGFloat
 
     static let editor = ShareLayoutMetrics(
-        eyebrowSize: 14,
-        titleSize: 34,
-        subtitleSize: 16,
-        brandSize: 16,
-        mapHeight: 170,
-        mapCorner: 22,
+        eyebrowSize: 13,
+        titleSize: 21,
+        subtitleSize: 13,
+        brandSize: 14,
+        counterSize: 30,
+        mapHeight: 238,
+        mapCorner: 24,
+        mapMetaSize: 11,
         captionSize: 18,
-        footerSize: 12
+        footerSize: 12,
+        sectionSpacing: 12,
+        outerHorizontalPadding: 24,
+        outerVerticalPadding: 24,
+        counterCardWidth: 108
     )
 
     static let export = ShareLayoutMetrics(
-        eyebrowSize: 22,
-        titleSize: 56,
-        subtitleSize: 18,
-        brandSize: 20,
-        mapHeight: 1200,
-        mapCorner: 28,
-        captionSize: 28,
-        footerSize: 16
+        eyebrowSize: 13,
+        titleSize: 21,
+        subtitleSize: 13,
+        brandSize: 14,
+        counterSize: 30,
+        mapHeight: 238,
+        mapCorner: 24,
+        mapMetaSize: 11,
+        captionSize: 18,
+        footerSize: 12,
+        sectionSpacing: 12,
+        outerHorizontalPadding: 24,
+        outerVerticalPadding: 24,
+        counterCardWidth: 108
     )
+}
+
+private struct SharePosterPalette {
+    let background: LinearGradient
+    let panel: Color
+    let stroke: Color
+    let primaryText: Color
+    let secondaryText: Color
+    let accent: Color
+    let glow: Color
+    let workedTint: Color
+    let livedTint: Color
+    let eyebrow: String
 }
 
 private struct WorldMapView: View {
@@ -1825,6 +2108,7 @@ private struct WorldMapView: View {
     var allowsSelection = false
     var focusCoordinate: CLLocationCoordinate2D? = nil
     var focusSpan: MKCoordinateSpan? = nil
+    var focusRect: MKMapRect? = nil
     var onSelect: ((CountryRecord) -> Void)? = nil
 
     var body: some View {
@@ -1837,6 +2121,7 @@ private struct WorldMapView: View {
                 allowsSelection: allowsSelection,
                 focusCoordinate: focusCoordinate,
                 focusSpan: focusSpan,
+                focusRect: focusRect,
                 onSelect: onSelect
             )
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -1871,6 +2156,7 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
     let allowsSelection: Bool
     let focusCoordinate: CLLocationCoordinate2D?
     let focusSpan: MKCoordinateSpan?
+    let focusRect: MKMapRect?
     var onSelect: ((CountryRecord) -> Void)?
 
     private static let defaultRegion = MKCoordinateRegion(
@@ -1910,7 +2196,7 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
         context.coordinator.tapGesture?.isEnabled = allowsSelection
         mapView.isScrollEnabled = allowsPan
         mapView.isZoomEnabled = allowsZoom
-        context.coordinator.syncFocus(on: mapView, coordinate: focusCoordinate, span: focusSpan)
+        context.coordinator.syncFocus(on: mapView, coordinate: focusCoordinate, span: focusSpan, rect: focusRect)
         context.coordinator.render(on: mapView)
     }
 
@@ -1928,6 +2214,7 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
         private var lastOverlaySignature: [OverlaySignature] = []
         private var lastAnnotationSignature: [AnnotationSignature] = []
         private var lastFocusCoordinate: CLLocationCoordinate2D?
+        private var lastFocusRect: MKMapRect?
 
         func render(on mapView: MKMapView) {
             syncOverlays(on: mapView)
@@ -1935,7 +2222,7 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
             syncSelectionZoom(on: mapView)
 
             for annotation in mapView.annotations {
-                if let view = mapView.view(for: annotation) as? MKMarkerAnnotationView,
+                if let view = mapView.view(for: annotation) as? CountryMarkerView,
                    let annotation = annotation as? CountryAnnotation {
                     configure(view: view, for: annotation.country)
                 }
@@ -1944,7 +2231,7 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
 
         private func syncOverlays(on mapView: MKMapView) {
             let nextSignature = countries.map {
-                OverlaySignature(id: $0.id, iso3: $0.iso3, status: $0.status)
+                OverlaySignature(id: $0.id, iso3: $0.iso3)
             }
             guard nextSignature != lastOverlaySignature else {
                 refreshOverlaySelection(on: mapView)
@@ -1969,29 +2256,56 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
         private func syncAnnotations(on mapView: MKMapView) {
             let annotatedCountries = countries.filter { $0.status != nil }
             let nextSignature = annotatedCountries.map {
-                AnnotationSignature(id: $0.id, name: $0.name, coordinate: $0.coordinate, status: $0.status)
+                AnnotationSignature(id: $0.id, name: $0.name, coordinate: $0.coordinate)
             }
-            guard nextSignature != lastAnnotationSignature else { return }
-            lastAnnotationSignature = nextSignature
 
             let next = Dictionary(uniqueKeysWithValues: annotatedCountries.map { ($0.name, $0) })
             let stale = mapView.annotations.compactMap { $0 as? CountryAnnotation }.filter { next[$0.country.name] == nil }
             if !stale.isEmpty {
                 mapView.removeAnnotations(stale)
+                for annotation in stale {
+                    annotationByName.removeValue(forKey: annotation.country.name)
+                }
             }
 
             for country in annotatedCountries {
                 if let existing = annotationByName[country.name] {
                     existing.country = country
+                    if !mapView.annotations.contains(where: { ($0 as? CountryAnnotation)?.country.name == country.name }) {
+                        mapView.addAnnotation(existing)
+                    }
                 } else {
                     let annotation = CountryAnnotation(country: country)
                     annotationByName[country.name] = annotation
                     mapView.addAnnotation(annotation)
                 }
             }
+
+            if nextSignature != lastAnnotationSignature {
+                lastAnnotationSignature = nextSignature
+            }
+
+            for annotation in mapView.annotations {
+                guard let countryAnnotation = annotation as? CountryAnnotation,
+                      let view = mapView.view(for: countryAnnotation) as? CountryMarkerView else {
+                    continue
+                }
+                configure(view: view, for: countryAnnotation.country)
+            }
         }
 
-        func syncFocus(on mapView: MKMapView, coordinate: CLLocationCoordinate2D?, span: MKCoordinateSpan?) {
+        func syncFocus(on mapView: MKMapView, coordinate: CLLocationCoordinate2D?, span: MKCoordinateSpan?, rect: MKMapRect?) {
+            if let rect, !rect.isNull {
+                guard shouldUpdateFocus(to: rect) else { return }
+                lastFocusRect = rect
+                mapView.setVisibleMapRect(
+                    rect,
+                    edgePadding: UIEdgeInsets(top: 48, left: 28, bottom: 48, right: 28),
+                    animated: false
+                )
+                return
+            }
+
             guard let coordinate, CLLocationCoordinate2DIsValid(coordinate) else { return }
             guard shouldUpdateFocus(to: coordinate) else { return }
             lastFocusCoordinate = coordinate
@@ -2009,8 +2323,21 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
             return distance > 20_000
         }
 
+        private func shouldUpdateFocus(to rect: MKMapRect) -> Bool {
+            guard let lastFocusRect else { return true }
+            let deltaX = abs(lastFocusRect.origin.x - rect.origin.x)
+            let deltaY = abs(lastFocusRect.origin.y - rect.origin.y)
+            let deltaWidth = abs(lastFocusRect.size.width - rect.size.width)
+            let deltaHeight = abs(lastFocusRect.size.height - rect.size.height)
+            return deltaX + deltaY + deltaWidth + deltaHeight > 50_000
+        }
+
         private func refreshOverlaySelection(on mapView: MKMapView) {
             for overlay in polygonOverlays {
+                if let iso3 = overlay.country?.iso3,
+                   let latestCountry = countries.first(where: { $0.iso3 == iso3 }) {
+                    overlay.country = latestCountry
+                }
                 if let renderer = mapView.renderer(for: overlay) as? MKPolygonRenderer {
                     renderer.invalidatePath()
                     renderer.fillColor = fillColor(for: overlay.country)
@@ -2031,8 +2358,7 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
 
             guard let selectedCountryID,
                   let country = countries.first(where: { $0.id == selectedCountryID }),
-                  let boundary = CountryBoundaryStore.boundary(for: country),
-                  let rect = mapRect(for: boundary) else {
+                  let rect = CountryBoundaryStore.mapRect(for: country) else {
                 return
             }
 
@@ -2043,55 +2369,37 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
             )
         }
 
-        private func mapRect(for boundary: CountryBoundary) -> MKMapRect? {
-            var rect: MKMapRect?
-
-            for polygon in boundary.polygons {
-                for coordinate in polygon {
-                    let point = MKMapPoint(coordinate)
-                    let pointRect = MKMapRect(
-                        origin: point,
-                        size: MKMapSize(width: 0, height: 0)
-                    )
-                    rect = rect.map { $0.union(pointRect) } ?? pointRect
-                }
-            }
-
-            guard let rect, !rect.isNull else { return nil }
-
-            let minWidth = MKMapSize(width: 450_000, height: 450_000)
-            let padded = rect.insetBy(dx: -rect.size.width * 0.18, dy: -rect.size.height * 0.18)
-
-            if padded.size.width < minWidth.width || padded.size.height < minWidth.height {
-                let width = max(padded.size.width, minWidth.width)
-                let height = max(padded.size.height, minWidth.height)
-                return MKMapRect(
-                    x: padded.midX - width / 2,
-                    y: padded.midY - height / 2,
-                    width: width,
-                    height: height
-                )
-            }
-
-            return padded
-        }
-
         @objc
         func handleTap(_ gesture: UITapGestureRecognizer) {
             guard allowsSelection, let mapView else { return }
             let point = gesture.location(in: mapView)
+            let tappedCoordinate = mapView.convert(point, toCoordinateFrom: mapView)
 
             for overlay in polygonOverlays.reversed() {
                 guard let renderer = mapView.renderer(for: overlay) as? MKPolygonRenderer else { continue }
                 if renderer.path == nil {
                     renderer.invalidatePath()
                 }
-                let mapPoint = MKMapPoint(mapView.convert(point, toCoordinateFrom: mapView))
+                let mapPoint = MKMapPoint(tappedCoordinate)
                 let rendererPoint = renderer.point(for: mapPoint)
                 if let path = renderer.path, path.contains(rendererPoint), let country = overlay.country {
                     onSelect?(country)
                     return
                 }
+            }
+
+            guard let fallbackCountry = nearestCountry(to: tappedCoordinate) else { return }
+            onSelect?(fallbackCountry)
+        }
+
+        private func nearestCountry(to coordinate: CLLocationCoordinate2D) -> CountryRecord? {
+            guard CLLocationCoordinate2DIsValid(coordinate), !countries.isEmpty else { return nil }
+
+            let tappedLocation = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            return countries.min { lhs, rhs in
+                let lhsDistance = tappedLocation.distance(from: CLLocation(latitude: lhs.latitude, longitude: lhs.longitude))
+                let rhsDistance = tappedLocation.distance(from: CLLocation(latitude: rhs.latitude, longitude: rhs.longitude))
+                return lhsDistance < rhsDistance
             }
         }
 
@@ -2111,8 +2419,8 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
             guard let annotation = annotation as? CountryAnnotation else { return nil }
 
             let identifier = "country-marker"
-            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKMarkerAnnotationView)
-                ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? CountryMarkerView)
+                ?? CountryMarkerView(annotation: annotation, reuseIdentifier: identifier)
 
             view.annotation = annotation
             view.canShowCallout = false
@@ -2126,11 +2434,32 @@ private struct RealWorldMapRepresentable: UIViewRepresentable {
             onSelect?(annotation.country)
         }
 
-        private func configure(view: MKMarkerAnnotationView, for country: CountryRecord) {
-            view.markerTintColor = country.status?.uiColor ?? UIColor.white.withAlphaComponent(0.45)
-            view.glyphText = country.displayFlag ?? "•"
-            view.glyphTintColor = .white
-            view.transform = country.id == selectedCountryID ? CGAffineTransform(scaleX: 1.14, y: 1.14) : .identity
+        private func configure(view: CountryMarkerView, for country: CountryRecord) {
+            let tintColor = country.status?.uiColor ?? UIColor.white.withAlphaComponent(0.45)
+            if let flag = country.displayFlag {
+                view.update(content: .flag(flag), tintColor: tintColor, selected: country.id == selectedCountryID)
+            } else {
+                view.update(content: .monogram(markerMonogram(for: country)), tintColor: tintColor, selected: country.id == selectedCountryID)
+            }
+        }
+
+        private func markerMonogram(for country: CountryRecord) -> String {
+            switch country.iso3 {
+            case "TWN":
+                return "TW"
+            case "HKG":
+                return "HK"
+            case "MAC":
+                return "MO"
+            case "PSE":
+                return "PS"
+            default:
+                let words = country.displayName
+                    .split(separator: " ")
+                    .prefix(2)
+                let letters = words.compactMap { $0.first }.map(String.init).joined()
+                return letters.isEmpty ? String(country.iso3.prefix(2)) : letters.uppercased()
+            }
         }
 
         private func fillColor(for country: CountryRecord?) -> UIColor {
@@ -2219,21 +2548,18 @@ private final class CurrentLocationStore: NSObject, ObservableObject, CLLocation
 private struct OverlaySignature: Equatable {
     let id: CountryRecord.ID
     let iso3: String
-    let status: CountryStatus?
 }
 
 private struct AnnotationSignature: Equatable {
     let id: CountryRecord.ID
     let name: String
     let coordinate: CLLocationCoordinate2D
-    let status: CountryStatus?
 
     static func == (lhs: AnnotationSignature, rhs: AnnotationSignature) -> Bool {
         lhs.id == rhs.id &&
         lhs.name == rhs.name &&
         lhs.coordinate.latitude == rhs.coordinate.latitude &&
-        lhs.coordinate.longitude == rhs.coordinate.longitude &&
-        lhs.status == rhs.status
+        lhs.coordinate.longitude == rhs.coordinate.longitude
     }
 }
 
@@ -2246,6 +2572,71 @@ private final class CountryAnnotation: NSObject, MKAnnotation {
 
     var coordinate: CLLocationCoordinate2D { country.coordinate }
     var title: String? { country.displayName }
+}
+
+private final class CountryMarkerView: MKAnnotationView {
+    enum Content {
+        case flag(String)
+        case monogram(String)
+    }
+
+    private let bubbleView = UIView()
+    private let textLabel = UILabel()
+    private let stemView = UIView()
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        frame = CGRect(x: 0, y: 0, width: 34, height: 46)
+        centerOffset = CGPoint(x: 0, y: -22)
+        collisionMode = .circle
+        backgroundColor = .clear
+
+        bubbleView.frame = CGRect(x: 1, y: 0, width: 32, height: 32)
+        bubbleView.layer.cornerRadius = 16
+        bubbleView.layer.borderWidth = 1
+        bubbleView.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        bubbleView.layer.shadowColor = UIColor.black.cgColor
+        bubbleView.layer.shadowOpacity = 0.22
+        bubbleView.layer.shadowRadius = 8
+        bubbleView.layer.shadowOffset = CGSize(width: 0, height: 4)
+        addSubview(bubbleView)
+
+        textLabel.frame = bubbleView.bounds
+        textLabel.textAlignment = .center
+        textLabel.adjustsFontSizeToFitWidth = true
+        textLabel.minimumScaleFactor = 0.6
+        bubbleView.addSubview(textLabel)
+
+        stemView.frame = CGRect(x: 15, y: 28, width: 4, height: 12)
+        stemView.layer.cornerRadius = 2
+        addSubview(stemView)
+    }
+
+    func update(content: Content, tintColor: UIColor, selected: Bool) {
+        bubbleView.backgroundColor = tintColor
+        stemView.backgroundColor = tintColor
+        transform = selected ? CGAffineTransform(scaleX: 1.14, y: 1.14) : .identity
+
+        switch content {
+        case .flag(let flag):
+            textLabel.text = flag
+            textLabel.font = .systemFont(ofSize: 18)
+        case .monogram(let text):
+            textLabel.text = text
+            textLabel.font = .systemFont(ofSize: 12, weight: .bold)
+        }
+
+        textLabel.textColor = .white
+    }
 }
 
 private final class CountryPolygon: MKPolygon {
@@ -2312,7 +2703,18 @@ private struct ShareRealMapBackdrop: View {
         let visited = countries.filter { $0.status != nil }
 
         guard !visited.isEmpty else {
-            return GeoProjection(minLongitude: -180, maxLongitude: 180, minLatitude: -70, maxLatitude: 85, rect: rect.insetBy(dx: 8, dy: 10))
+            let paddedRect = rect.insetBy(dx: 8, dy: 10)
+            return GeoProjection(
+                minLongitude: -180,
+                maxLongitude: 180,
+                minLatitude: -70,
+                maxLatitude: 85,
+                rect: fittedProjectionRect(
+                    in: paddedRect,
+                    longitudeSpan: 360,
+                    latitudeSpan: 155
+                )
+            )
         }
 
         let longitudes = visited.map(\.longitude)
@@ -2326,13 +2728,47 @@ private struct ShareRealMapBackdrop: View {
         let minLatitude = max(-70, latitudes.min()! - latPadding)
         let maxLatitude = min(85, latitudes.max()! + latPadding)
 
+        let paddedRect = rect.insetBy(dx: 8, dy: 10)
+        let longitudeSpan = maxLongitude - minLongitude
+        let latitudeSpan = maxLatitude - minLatitude
+
         return GeoProjection(
             minLongitude: minLongitude,
             maxLongitude: maxLongitude,
             minLatitude: minLatitude,
             maxLatitude: maxLatitude,
-            rect: rect.insetBy(dx: 8, dy: 10)
+            rect: fittedProjectionRect(
+                in: paddedRect,
+                longitudeSpan: longitudeSpan,
+                latitudeSpan: latitudeSpan
+            )
         )
+    }
+
+    private func fittedProjectionRect(in rect: CGRect, longitudeSpan: Double, latitudeSpan: Double) -> CGRect {
+        guard rect.width > 0, rect.height > 0 else { return rect }
+
+        let safeLatitudeSpan = max(latitudeSpan, 1)
+        let aspectRatio = min(max(longitudeSpan / safeLatitudeSpan, 1.2), 2.6)
+        let rectAspectRatio = rect.width / rect.height
+
+        if rectAspectRatio > aspectRatio {
+            let width = rect.height * aspectRatio
+            return CGRect(
+                x: rect.midX - width / 2,
+                y: rect.minY,
+                width: width,
+                height: rect.height
+            )
+        } else {
+            let height = rect.width / aspectRatio
+            return CGRect(
+                x: rect.minX,
+                y: rect.midY - height / 2,
+                width: rect.width,
+                height: height
+            )
+        }
     }
 
     private func backgroundGrid(in projection: GeoProjection) -> Path {
@@ -2428,10 +2864,80 @@ private struct StatCard: View {
     }
 }
 
+private struct RegionalProgressCard: View {
+    @Binding var countries: [CountryRecord]
+    @State private var expandedRegion: WorldRegion?
+
+    private var regionalProgress: [(region: WorldRegion, visited: Int, total: Int)] {
+        WorldRegion.allCases.map { region in
+            let regionalCountries = countries.filter { $0.region == region }
+            return (region, regionalCountries.filter { $0.status != nil }.count, regionalCountries.count)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Regional Progress")
+                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+
+            ForEach(regionalProgress, id: \.region.id) { item in
+                Button {
+                    expandedRegion = expandedRegion == item.region ? nil : item.region
+                } label: {
+                    RegionProgressRow(
+                        region: item.region,
+                        visited: item.visited,
+                        total: item.total,
+                        isExpanded: expandedRegion == item.region
+                    )
+                }
+                .buttonStyle(.plain)
+
+                if expandedRegion == item.region {
+                    let mappedCountries = countries
+                        .filter { $0.region == item.region && $0.status != nil }
+                        .sorted { $0.displayName < $1.displayName }
+
+                    if mappedCountries.isEmpty {
+                        Text("No mapped places in \(item.region.rawValue) yet.")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AppPalette.secondaryText)
+                            .padding(.horizontal, 2)
+                    } else {
+                        VStack(spacing: 10) {
+                            ForEach(mappedCountries) { country in
+                                PlaceListRow(country: country) {
+                                    removeCountry(country.id)
+                                }
+                            }
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .background(AppPalette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(AppPalette.cardBorder, lineWidth: 1)
+        )
+        .animation(.easeInOut(duration: 0.18), value: expandedRegion)
+    }
+
+    private func removeCountry(_ id: CountryRecord.ID) {
+        guard let index = countries.firstIndex(where: { $0.id == id }) else { return }
+        countries[index].status = nil
+    }
+}
+
 private struct RegionProgressRow: View {
     let region: WorldRegion
     let visited: Int
     let total: Int
+    var isExpanded = false
 
     private var progress: Double {
         guard total > 0 else { return 0 }
@@ -2446,6 +2952,10 @@ private struct RegionProgressRow: View {
                     .foregroundStyle(.white)
 
                 Spacer()
+
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(AppPalette.secondaryText)
 
                 Text("\(visited) / \(total)")
                     .font(.system(size: 13, weight: .medium))
@@ -2494,19 +3004,31 @@ private final class PhotoSaveCoordinator: NSObject {
 
     private var completion: ((Bool) -> Void)?
 
-    func save(image: UIImage, completion: @escaping (Bool) -> Void) {
+    func saveImageFile(at url: URL, completion: @escaping (Bool) -> Void) {
         self.completion = completion
-        UIImageWriteToSavedPhotosAlbum(
-            image,
-            self,
-            #selector(image(_:didFinishSavingWithError:contextInfo:)),
-            nil
-        )
+
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard let self else { return }
+
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in
+                    self.finish(success: false)
+                }
+                return
+            }
+
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: nil)
+            }) { success, _ in
+                Task { @MainActor in
+                    self.finish(success: success)
+                }
+            }
+        }
     }
 
-    @objc
-    private func image(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeMutableRawPointer?) {
-        completion?(error == nil)
+    private func finish(success: Bool) {
+        completion?(success)
         completion = nil
     }
 }
